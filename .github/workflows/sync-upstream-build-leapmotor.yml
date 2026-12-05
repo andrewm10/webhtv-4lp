@@ -1,6 +1,6 @@
 name: Sync upstream & build (零跑车机 14.6" / 2.5K)
 
-# [workflow 版本标记] leapmotor-2026-12-05-v4
+# [workflow 版本标记] leapmotor-2026-12-05-v5
 # 上传后请确认远端此文件顶部就是这一行；若不是，说明上传的不是最终版，
 # 更新检查 URL / 启动图 / 产物名都不会生效。
 
@@ -37,7 +37,7 @@ name: Sync upstream & build (零跑车机 14.6" / 2.5K)
 #     （非 prerelease），并随包上传 <flavor>-<abi>.json manifest，
 #     供 /releases/latest/download/<name>.json 命中；manifest 的 name 用带日期的
 #     tag，code 取 build.gradle 的 versionCode，使 AppVersion.isNewer 能正确判新。
-#   · 产物改名：webhtv-<abi>-4lp-<日期>.apk（tag 仍带 14p6-2p5k 标识，只到天）。
+#   · 产物改名：webhtv-<abi>-4lp-<日期>.apk；tag 为 leapmotor-<日期>，两者都只到天。
 #
 # 与上游出包节奏的关系
 #   上游 android-release.yml 只有 workflow_dispatch（纯手动），无定时/无 push 触发；
@@ -318,7 +318,7 @@ jobs:
         if: steps.decide.outputs.build == 'true'
         run: |
           set -euo pipefail
-          echo "[零跑适配] workflow-version=leapmotor-2026-12-05-v4"
+          echo "[零跑适配] workflow-version=leapmotor-2026-12-05-v5"
           python3 - <<'PY'
           from pathlib import Path
 
@@ -671,7 +671,7 @@ jobs:
           # 只到天：同一天重复构建会复用同一个 tag / APK 文件名，
           # 配合 gh release upload --clobber 覆盖旧资产，避免一天堆多个 release。
           TS="$(date +%Y%m%d)"
-          TAG="leapmotor-14p6-2p5k-${TS}"
+          TAG="leapmotor-${TS}"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           VERSION_NAME="$(sed -n 's/^[[:space:]]*versionName[[:space:]]*"\([^"]*\)".*/\1/p' app/build.gradle | head -1)"
           VERSION_CODE="$(sed -n 's/^[[:space:]]*versionCode[[:space:]]*\([0-9][0-9]*\).*/\1/p' app/build.gradle | head -1)"
