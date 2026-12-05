@@ -1,0 +1,635 @@
+name: Sync upstream & build (零跑车机 14.6" / 2.5K)
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 用途
+#   andrewm10/webhtv-4lp（本 fork）自动跟随上游 Silent1566/webhtv，每次把 main
+#   合并进来、重打「零跑车机适配」后构建并发布 APK。
+#
+# 出包门禁（关键）
+#   只认上游 Releases 里的 Latest（GitHub /releases/latest 端点天然排除
+#   Pre-release 与 draft）。上游 12 月那些 beta 包全是 Pre-release，不会触发。
+#   以 Latest 的 tag_name 去重，记录在本 fork 的 .build-state/latest-release.txt；
+#   tag 不变就跳过，避免每天空跑 Gradle。构建发布成功后才写记录，失败不记、下次重试。
+#
+# 零跑中控屏适配说明（14.6 英寸 / 2.5K）
+#   · 车机屏幕物理横装且不可旋转 → mobile flavor 的 Activity 从 fullUser 改为
+#     userLandscape（允许正反横屏，但绝不切到竖屏）；leanback  flavor 不动。
+#   · 14.6" 2.5K（常见 2560×1600）约 207 ppi，Android 会按系统 density 自动
+#     缩放；本项目的 ResUtil.isPad() 以 sw>=600dp 判定平板布局，横屏下天然命中
+#     values-sw600dp / layout-sw600dp-land。额外提供 values-sw600dp-land 覆盖，
+#     让宽屏下「关注/操作区」占比更适合车机大屏。
+#   · 车机 SoC 为 ARM64 → 默认只出 mobile-arm64_v8a（触摸屏版），可通过
+#     workflow_dispatch 的 variants 输入改选其他产物。
+#   · 字体偏小：改写 Setting.getUiScaleFactor() 的「界面大小」倍率表
+#     （标准1.0 / 稍大1.25 / 较大1.5 / 大1.75 / 特大2.0），并同步契约测试。
+#   · 绝不退回手机样式：参照 leanback 的 BaseActivity（只 wrapLanguage、从不调用
+#     wrapUiScale），把 mobile 的 wrapUiScale 改为「只设 fontScale」。项目所有
+#     android:textSize 都是 sp，故字体照样按倍率放大，而 densityDpi / screenWidthDp /
+#     smallestScreenWidthDp 完全不动 → sw600dp 平板布局与 ResUtil.isPad() 始终命中。
+#   · 固定签名：内嵌一份 RSA-2048 release keystore（或用 SIGN_* secrets 覆盖），
+#     每次构建都用它签 → 车机升级覆盖安装不会因签名不一致被拒。
+#
+# 与上游出包节奏的关系
+#   上游 android-release.yml 只有 workflow_dispatch（纯手动），无定时/无 push 触发；
+#   delayed-dev-promotion.yml 每小时把 dev 分支超过 24h 的 commit 合进 main（只合代码、
+#   不出包）。因此「代码进度」看 upstream/main，「出包动作」由本 workflow 自动接管：
+#   每天检查 main 有新提交即构建，不必等上游手动点按钮。
+#
+# 同步策略（沿用 andrewm10/songloft-player4lp 的 sync-upstream.yml 三条保护）
+#   1) 合并前先「报告」上游改了什么、是否命中我方补丁面；
+#   2) 上游 tag 拉进 refs/tags/upstream/* 独立命名空间，避免同名 tag 互相顶掉；
+#   3) 冲突文件数异常放大时中止，避免盲目合并把仓库搅烂。
+#   GITHUB_TOKEN 是 GitHub App，无权改 workflow 文件，故合并后把 .github/ 整体
+#   还原为 fork 版本，保证 push 不触发 workflow 权限红线。
+#
+# 触发
+#   · 定时：每天北京时间 07:00（UTC 23:00，中国无夏令时）
+#   · 手动：Actions 页面 Run workflow
+#     - mode=report     只报告上游改动，不改仓库、不出包
+#     - mode=build_only 跳过同步，直接用当前 fork HEAD 出包
+#     - mode=sync       完整流程（默认）
+# ─────────────────────────────────────────────────────────────────────────────
+
+on:
+  schedule:
+    - cron: "0 23 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "sync=同步+适配+构建；report=只报告；build_only=仅构建当前代码"
+        type: choice
+        options: [sync, report, build_only]
+        default: sync
+      variants:
+        description: "要构建的产物（车机默认 mobile-arm64）"
+        type: choice
+        options:
+          - mobile-arm64        # mobileArm64_v8a，车机推荐
+          - mobile-arm64+armv7  # mobile 两个 ABI
+          - all4                # mobile + leanback，两个 ABI
+        default: mobile-arm64
+      force_build:
+        description: "忽略「上游无新提交」门禁，强制走一遍同步+构建"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream-build-leapmotor-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  TZ: Asia/Shanghai
+  UPSTREAM_REPO: Silent1566/webhtv
+  UPSTREAM_BRANCH: main
+  # 零跑中控屏参数（仅用于日志/产物命名与适配脚本注释，不参与编译开关）
+  CAR_SCREEN_INCHES: "14.6"
+  CAR_SCREEN_RESOLUTION: "2560x1600"
+
+jobs:
+  sync-and-build:
+    name: Sync upstream → 打零跑补丁 → 构建 APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+      # ── 1. 检出与基础配置 ──────────────────────────────────────────────────
+      - name: Checkout fork（含 .github/）
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Configure git identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Add upstream remote & fetch
+        run: |
+          set -euo pipefail
+          UP="https://github.com/${{ env.UPSTREAM_REPO }}.git"
+          git remote remove upstream 2>/dev/null || true
+          git remote add upstream "$UP"
+          # 只取分支与提交，不加 --tags；上游 tag 单独放进 upstream/* 命名空间，
+          # 避免与本 fork 自己的同名 tag 冲突（would clobber existing tag）。
+          git fetch upstream --no-tags --prune "${{ env.UPSTREAM_BRANCH }}"
+          git fetch upstream "+refs/tags/*:refs/tags/upstream/*" || true
+          echo "上游 HEAD: $(git rev-parse FETCH_HEAD)"
+          echo "本 fork HEAD: $(git rev-parse HEAD)"
+
+      # ── 2. 查询上游 Latest Release（排除 Pre-release / draft）──────────────
+      - name: Query upstream Latest Release
+        id: latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPSTREAM_REPO: ${{ env.UPSTREAM_REPO }}
+          MODE: ${{ inputs.mode || 'sync' }}
+        run: |
+          set -euo pipefail
+          # /releases/latest 只返回最新一个 prerelease=false 且 draft=false 的 release。
+          # 上游 12 月密集出的 beta 包都是 prerelease，这里天然看不到。
+          if [ "$MODE" = "build_only" ]; then
+            echo "build_only：不查询上游 release。"
+            echo "tag="          >> "$GITHUB_OUTPUT"
+            echo "commit="       >> "$GITHUB_OUTPUT"
+            echo "has_latest=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          set +e
+          JSON="$(gh api "repos/${UPSTREAM_REPO}/releases/latest" 2>/tmp/gh_latest.err)"
+          RC=$?
+          set -e
+          if [ "$RC" -ne 0 ]; then
+            echo "::warning::查询上游 Latest Release 失败（可能暂无正式版）：$(cat /tmp/gh_latest.err | tr '\n' ' ')"
+            echo "tag="            >> "$GITHUB_OUTPUT"
+            echo "commit="         >> "$GITHUB_OUTPUT"
+            echo "has_latest=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          TAG="$(printf '%s' "$JSON" | jq -r '.tag_name')"
+          COMMIT="$(printf '%s' "$JSON" | jq -r '.target_commitish // ""')"
+          PRERELEASE="$(printf '%s' "$JSON" | jq -r '.prerelease')"
+          DRAFT="$(printf '%s' "$JSON" | jq -r '.draft')"
+          if [ "$PRERELEASE" != "false" ] || [ "$DRAFT" != "false" ] || [ -z "$TAG" ] || [ "$TAG" = "null" ]; then
+            echo "::error::/releases/latest 返回了 Pre-release/draft 或空 tag，门禁拒绝：$TAG"
+            exit 1
+          fi
+          echo "上游 Latest Release: $TAG @ ${COMMIT:-<tag object>}"
+          echo "tag=$TAG"          >> "$GITHUB_OUTPUT"
+          echo "commit=$COMMIT"    >> "$GITHUB_OUTPUT"
+          echo "has_latest=true"   >> "$GITHUB_OUTPUT"
+
+      # ── 3. 门禁：Latest Release 有没有出新正式版 ───────────────────────────
+      - name: Decide whether to sync
+        id: decide
+        env:
+          MODE: ${{ inputs.mode || 'sync' }}
+          FORCE: ${{ inputs.force_build || false }}
+          EVENT: ${{ github.event_name }}
+          LATEST_TAG: ${{ steps.latest.outputs.tag }}
+          HAS_LATEST: ${{ steps.latest.outputs.has_latest }}
+        run: |
+          set -euo pipefail
+          echo "运行模式: $MODE  强制构建: $FORCE  触发: $EVENT"
+          STATE_FILE=".build-state/latest-release.txt"
+          BUILT_TAG="$(cat "$STATE_FILE" 2>/dev/null | tr -d '\r\n' || true)"
+          echo "上游 Latest: ${LATEST_TAG:-<none>}  已构建记录: ${BUILT_TAG:-<none>}"
+          SYNC=false
+          if [ "$MODE" = "build_only" ]; then
+            echo "build_only：跳过门禁，直接构建当前 fork HEAD。"
+          elif [ "$HAS_LATEST" != "true" ]; then
+            echo "上游暂无 Latest 正式版（只有 Pre-release），不构建。"
+          elif [ "$LATEST_TAG" = "$BUILT_TAG" ] && [ "$FORCE" != "true" ]; then
+            echo "该 Latest Release 已构建过且无 force_build，跳过。"
+          else
+            if [ "$FORCE" = "true" ]; then
+              echo "force_build=true：无视去重门禁继续。"
+            else
+              echo "检测到新的上游 Latest Release，进入同步流程。"
+            fi
+            SYNC=true
+          fi
+          if [ "$MODE" = "report" ]; then
+            MUTATE=false
+            BUILD=false
+          elif [ "$MODE" = "build_only" ]; then
+            MUTATE=false
+            BUILD=true
+          elif [ "$EVENT" = "schedule" ]; then
+            # 定时触发：只有真的同步到上游新提交才构建，避免每天空跑重型 Gradle。
+            MUTATE="$SYNC"
+            BUILD="$SYNC"
+          else
+            # 手动 Run workflow：用户点了就是要出包，即使上游无新提交也构建。
+            MUTATE="$SYNC"
+            BUILD=true
+          fi
+          echo "sync=$SYNC"     >> "$GITHUB_OUTPUT"
+          echo "mutate=$MUTATE" >> "$GITHUB_OUTPUT"
+          echo "build=$BUILD"   >> "$GITHUB_OUTPUT"
+          echo "门禁结果: preflight=$SYNC mutate=$MUTATE build=$BUILD"
+
+      # ── 3. 合并前报告（只读）──────────────────────────────────────────────
+      - name: Preflight — 上游改了什么 / 是否命中我方补丁面
+        if: steps.decide.outputs.sync == 'true'
+        env:
+          # 我方补丁面 = 每次合并后会被重新写入的文件；上游动过就需重点确认。
+          OUR_FILES: |
+            app/src/mobile/AndroidManifest.xml
+            app/src/mobile/res/values-sw600dp-land/following_fractions.xml
+            app/src/main/java/com/fongmi/android/tv/setting/Setting.java
+            app/src/test/java/com/fongmi/android/tv/setting/UiScaleContractTest.java
+            app/build.gradle
+            .github/workflows/sync-upstream-build-leapmotor.yml
+        run: |
+          set +e
+          MB="$(git merge-base HEAD upstream/main)"
+          echo "=== 分叉点: $MB ==="
+          echo "=== 上游新提交数: $(git rev-list --count "$MB"..upstream/main) ==="
+          echo "=== 上游提交（最新 25 条）==="
+          git log --oneline --max-count=25 "$MB"..upstream/main
+          echo "=== 上游改动文件数: $(git diff --name-only "$MB" upstream/main | wc -l | tr -d ' ') ==="
+          echo "=== 我方补丁面 vs 上游改动 ==="
+          while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            if [ -n "$(git diff --name-only "$MB" upstream/main -- "$f")" ]; then
+              echo " [上游已改动] $f  <-- 合并后需确认零跑补丁是否仍成立"
+            else
+              echo " [上游未动]   $f"
+            fi
+          done <<< "$OUR_FILES"
+          echo "=== 上游新增文件（前 20）==="
+          git diff --name-status "$MB" upstream/main | awk '$1=="A"{print " "$2}' | head -20
+          echo "=== Preflight 结束（本步骤只读）==="
+
+      # ── 4. 合并上游（冲突取上游；我方补丁下一步重打）───────────────────────
+      - name: Merge upstream/main
+        if: steps.decide.outputs.mutate == 'true'
+        run: |
+          set -euo pipefail
+          FORK_HEAD="$(git rev-parse HEAD)"
+          echo "$FORK_HEAD" > /tmp/fork_head.sha
+
+          set +e
+          git merge upstream/main -X theirs --no-edit
+          MERGE_RC=$?
+          set -e
+          if [ "$MERGE_RC" -ne 0 ]; then
+            echo "::warning::自动合并出现非内容级冲突，尝试按策略处理。"
+            git diff --name-only --diff-filter=U > /tmp/upstream_conflicts.txt || true
+            N="$(wc -l < /tmp/upstream_conflicts.txt | tr -d ' ')"
+            echo "--- 冲突清单（共 $N）---"; cat /tmp/upstream_conflicts.txt || true
+            if [ "$N" -gt 50 ]; then
+              echo "::error::冲突文件多达 $N 个，疑似上游大规模重构或历史不相关，已中止。"
+              git merge --abort || true
+              exit 1
+            fi
+            git commit --no-edit || echo "::notice::合并提交未产生变更"
+          fi
+
+          # GITHUB_TOKEN 无权创建/更新 workflow 文件；合并可能带来上游的 workflow
+          # 变更甚至新文件，push 会被拒。故把 .github/ 整体还原为 fork 版本。
+          git rm -r -f --cached .github >/dev/null 2>&1 || true
+          rm -rf .github
+          git checkout "$FORK_HEAD" -- .github
+
+          # 自检：编排文件必须还在，且构建所需源码结构仍存在。
+          if [ ! -f .github/workflows/sync-upstream-build-leapmotor.yml ]; then
+            echo "::error::合并后本工作流文件丢失，终止推送。"
+            exit 1
+          fi
+          if [ ! -f app/src/mobile/AndroidManifest.xml ] || [ ! -f app/build.gradle ]; then
+            echo "::error::合并后构建所需文件丢失，终止推送。"
+            exit 1
+          fi
+          echo "=== 合并完成；.github/ 已还原为 fork 版本 ==="
+
+      # ── 5. 重新打上零跑车机适配 ────────────────────────────────────────────
+      - name: Re-apply 零跑 14.6" / 2.5K 车机适配
+        if: steps.decide.outputs.mutate == 'true'
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+
+          # (1) 物理横屏车机：禁止切竖屏。fullUser -> userLandscape。
+          #     仅改 mobile flavor；leanback（电视遥控器版）保持原样。
+          manifest = Path("app/src/mobile/AndroidManifest.xml")
+          text = manifest.read_text(encoding="utf-8")
+          count = text.count('android:screenOrientation="fullUser"')
+          text = text.replace('android:screenOrientation="fullUser"',
+                              'android:screenOrientation="userLandscape"')
+          manifest.write_text(text, encoding="utf-8")
+          print(f"[零跑适配] 横屏锁定：{count} 处 fullUser -> userLandscape")
+
+          # (2) 14.6" 2.5K 横屏宽屏资源覆盖：调整关注/操作区占比，
+          #     避免大屏上操作区过宽、遥控器/触控点击路径过长。
+          overlay = Path("app/src/mobile/res/values-sw600dp-land/following_fractions.xml")
+          overlay.parent.mkdir(parents=True, exist_ok=True)
+          overlay.write_text(
+              '<?xml version="1.0" encoding="utf-8"?>\n'
+              '<resources>\n'
+              '    <!-- 零跑 14.6" 2.5K 横屏：宽屏下操作区占比调小 -->\n'
+              '    <fraction name="following_action_basis">15%</fraction>\n'
+              '</resources>\n',
+              encoding="utf-8",
+          )
+          print(f"[零跑适配] 已写入 {overlay}")
+
+          # (3) 放大「界面大小」倍率，解决零跑车机字体偏小。
+          #     注意：select_ui_scale 数组与 UI_SCALE_OPTIONS 常量存在一位错位——
+          #     UI 第 4 档「标准」实际对应 MILD_COMPACT，第 5 档「稍大」对应 STANDARD。
+          #     按 UI 字面实现：标准 1.0 / 稍大 1.25 / 较大 1.5 / 大 1.75 / 特大 2.0。
+          #     倍率是密度缩放（改 densityDpi），sp 字号随之等比放大。
+          scale = Path("app/src/main/java/com/fongmi/android/tv/setting/Setting.java")
+          s = scale.read_text(encoding="utf-8")
+          factors = {
+              "UI_SCALE_SMALLER": "0.8f",
+              "UI_SCALE_MORE_COMPACT": "0.85f",
+              "UI_SCALE_COMPACT": "0.9f",
+              "UI_SCALE_MILD_COMPACT": "1.0f",
+              "UI_SCALE_STANDARD": "1.25f",
+              "UI_SCALE_LARGE": "1.5f",
+              "UI_SCALE_LARGER": "1.75f",
+              "UI_SCALE_LARGEST": "2.0f",
+          }
+          import re
+          for name, value in factors.items():
+              pattern = re.compile(r"(case\s+" + re.escape(name) + r"\s*->\s*)[0-9.]+f\s*;")
+              s, n = pattern.subn(lambda m: m.group(1) + value + ";", s)
+              if n != 1:
+                  raise SystemExit(f"[零跑适配] 倍率 {name} 匹配 {n} 处（预期 1），上游结构可能变化，已中止")
+          scale.write_text(s, encoding="utf-8")
+          print("[零跑适配] 界面大小倍率：更小0.8 紧凑0.85 较紧凑0.9 标准1.0 稍大1.25 较大1.5 大1.75 特大2.0")
+
+          # (4) 只放大字体，不改布局坐标系：参照 leanback 的 BaseActivity 从不调用
+          #     wrapUiScale、configuration 尺寸字段永不被改写，避免大倍率压缩
+          #     smallestScreenWidthDp 跌破 600dp 后退回手机样式。
+          #     项目所有 android:textSize 均为 sp → fontScale 是精确钩子。
+          new_wrap = "\n".join([
+              "    public static Context wrapUiScale(Context context) {",
+              "        int scale = getUiScale();",
+              "        if (scale == UI_SCALE_FOLLOW_SYSTEM) return context;",
+              "        float factor = getUiScaleFactor(scale);",
+              "        Configuration config = new Configuration(context.getResources().getConfiguration());",
+              "        // 参照 leanback：只改 fontScale，不改写 densityDpi / screenWidthDp /",
+              "        // smallestScreenWidthDp。项目所有 android:textSize 均为 sp，字体可按倍率",
+              "        // 精确放大；dp 布局坐标系与 sw600dp 判定保持不变，绝不退回手机样式。",
+              "        config.fontScale = factor;",
+              "        return context.createConfigurationContext(config);",
+              "    }",
+          ])
+          wrap_pat = re.compile(
+              r"    public static Context wrapUiScale\(Context context\) \{.*?"
+              r"return context\.createConfigurationContext\(config\);\s*\}",
+              re.S,
+          )
+          s = scale.read_text(encoding="utf-8")
+          s, n = wrap_pat.subn(lambda m: new_wrap, s)
+          if n != 1:
+              raise SystemExit(f"[零跑适配] wrapUiScale 匹配 {n} 处（预期 1），上游结构可能变化，已中止")
+          scale.write_text(s, encoding="utf-8")
+          print("[零跑适配] 字体缩放改为仅 fontScale；sw600dp 判定与 leanback 一致，不退回手机样式")
+
+          # 同步修改契约测试，避免上游 release-critical 测试因断言旧倍率而失败。
+          test = Path("app/src/test/java/com/fongmi/android/tv/setting/UiScaleContractTest.java")
+          if test.exists():
+              t = test.read_text(encoding="utf-8")
+              for old, new in (
+                  ("UI_SCALE_MILD_COMPACT -> 0.95f", "UI_SCALE_MILD_COMPACT -> 1.0f"),
+                  ("UI_SCALE_STANDARD -> 1.0f", "UI_SCALE_STANDARD -> 1.25f"),
+                  ("UI_SCALE_LARGE -> 1.1f", "UI_SCALE_LARGE -> 1.5f"),
+                  ("UI_SCALE_LARGER -> 1.2f", "UI_SCALE_LARGER -> 1.75f"),
+                  ("UI_SCALE_LARGEST -> 1.3f", "UI_SCALE_LARGEST -> 2.0f"),
+                  ('        assertTrue(setting.contains("int baseDensity = metrics.densityDpi;"));',
+                   '        assertTrue(setting.contains("config.fontScale = factor;"));'),
+                  ('        assertFalse(setting.contains("stableDensity * factor"));',
+                   '        assertFalse(setting.contains("config.densityDpi ="));\n'
+                   '        assertFalse(setting.contains("config.smallestScreenWidthDp ="));'),
+              ):
+                  t = t.replace(old, new)
+              test.write_text(t, encoding="utf-8")
+              print("[零跑适配] 已同步 UiScaleContractTest 倍率与 fontScale 断言")
+          PY
+
+          # 校验补丁确实生效，避免上游改写后静默失效。
+          grep -q 'android:screenOrientation="userLandscape"' app/src/mobile/AndroidManifest.xml \
+            || { echo "::error::横屏补丁校验失败"; exit 1; }
+          grep -q 'case UI_SCALE_LARGEST -> 2.0f;' app/src/main/java/com/fongmi/android/tv/setting/Setting.java \
+            || { echo "::error::字体倍率补丁校验失败"; exit 1; }
+          grep -q 'config.fontScale = factor;' app/src/main/java/com/fongmi/android/tv/setting/Setting.java \
+            || { echo "::error::fontScale 补丁校验失败"; exit 1; }
+          if grep -q 'config.smallestScreenWidthDp =' app/src/main/java/com/fongmi/android/tv/setting/Setting.java; then
+            echo "::error::smallestScreenWidthDp 仍被改写，可能退回手机样式"; exit 1
+          fi
+          echo "=== 零跑适配已重新应用 ==="
+
+      # ── 6. 提交并推回 fork ─────────────────────────────────────────────────
+      - name: Commit & push if changed
+        if: steps.decide.outputs.mutate == 'true'
+        run: |
+          set -euo pipefail
+          BRANCH="${{ github.ref_name }}"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: 同步上游 Silent1566/webhtv + 重打零跑 14.6\"/2.5K 车机适配"
+          fi
+          git fetch origin "$BRANCH"
+          LOCAL="$(git rev-parse HEAD)"
+          REMOTE="$(git rev-parse FETCH_HEAD)"
+          echo "本地 HEAD: $LOCAL"; echo "远端 $BRANCH: $REMOTE"
+          if [ "$LOCAL" = "$REMOTE" ]; then
+            echo "与远端一致，无需推送。"
+          else
+            git push origin "HEAD:$BRANCH"
+            echo "已推送 $LOCAL 到 $BRANCH"
+          fi
+
+      # ── 7. 构建环境（与上游 android-release.yml 保持一致）─────────────────
+      - name: Set up JDK 21
+        if: steps.decide.outputs.build == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - name: Configure fixed release signing
+        if: steps.decide.outputs.build == 'true'
+        env:
+          # 固定签名：fork 内嵌的 release keystore（PKCS12，RSA-2048，有效期至 2054）。
+          # 目的仅是让本 fork 每次构建签名一致 → 车机覆盖安装不失败。
+          # 密码不落明文：SIGN_STORE_PASSWORD / SIGN_KEY_PASSWORD 必须在 repository
+          # secrets 里配置（口令见本地 app/signing/CREDENTIALS.txt，勿提交）。
+          # keystore 与 alias 可用 SIGN_KEYSTORE_BASE64 / SIGN_KEY_ALIAS secrets 覆盖。
+          EMBEDDED_KEYSTORE_BASE64: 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
+          EMBEDDED_KEY_ALIAS: webhtv4lp
+          SECRET_KEYSTORE_BASE64: ${{ secrets.SIGN_KEYSTORE_BASE64 }}
+          SECRET_KEY_ALIAS: ${{ secrets.SIGN_KEY_ALIAS }}
+          SIGN_STORE_PASSWORD: ${{ secrets.SIGN_STORE_PASSWORD }}
+          SIGN_KEY_PASSWORD: ${{ secrets.SIGN_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SIGN_STORE_PASSWORD" ] || [ -z "$SIGN_KEY_PASSWORD" ]; then
+            echo "::error::缺少签名密码 secrets：请在仓库 Settings → Secrets and variables → Actions 配置 SIGN_STORE_PASSWORD 与 SIGN_KEY_PASSWORD（口令见本地 app/signing/CREDENTIALS.txt）。"
+            exit 1
+          fi
+          KS_B64="${SECRET_KEYSTORE_BASE64:-$EMBEDDED_KEYSTORE_BASE64}"
+          ALIAS="${SECRET_KEY_ALIAS:-$EMBEDDED_KEY_ALIAS}"
+          STORE_PASS="$SIGN_STORE_PASSWORD"
+          KEY_PASS="$SIGN_KEY_PASSWORD"
+          mkdir -p app/signing
+          printf '%s' "$KS_B64" | base64 --decode > app/signing/release.p12
+          # Gradle 的 signingConfig 默认 storeType=JKS；用 JDK 自带 keytool 把
+          # PKCS12 转成 JKS，避免 storeType 不匹配。
+          keytool -importkeystore -noprompt \
+            -srckeystore app/signing/release.p12 -srcstoretype PKCS12 \
+            -srcstorepass "$STORE_PASS" -srcalias "$ALIAS" \
+            -destkeystore app/signing/release.jks -deststoretype JKS \
+            -deststorepass "$STORE_PASS" -destkeypass "$KEY_PASS" \
+            -destalias "$ALIAS"
+          # app/build.gradle 从 local.properties 读取这几个 key。
+          {
+            echo "storeFile=$PWD/app/signing/release.jks"
+            echo "keyAlias=$ALIAS"
+            echo "storePassword=$STORE_PASS"
+            echo "keyPassword=$KEY_PASS"
+          } > local.properties
+          echo "release 签名已配置：alias=$ALIAS（$( [ -n "$SECRET_KEYSTORE_BASE64" ] && echo secrets || echo 内嵌固定 keystore )）"
+
+      - name: Set up Python 3.10
+        if: steps.decide.outputs.build == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Set up Android SDK
+        if: steps.decide.outputs.build == 'true'
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android packages
+        if: steps.decide.outputs.build == 'true'
+        run: |
+          set -euo pipefail
+          # compileSdk 37 未进 sdkmanager 稳定通道，直接装官方 platform 压缩包。
+          sdkmanager "platform-tools" "platforms;android-28" "build-tools;36.0.0" \
+                     "ndk;29.0.14206865" "cmake;3.22.1"
+          curl -fsSL -o /tmp/platform-37.zip https://dl.google.com/android/repository/platform-37.0_r01.zip
+          rm -rf /tmp/platform-37 "$ANDROID_HOME/platforms/android-37"
+          mkdir -p /tmp/platform-37 "$ANDROID_HOME/platforms"
+          unzip -q /tmp/platform-37.zip -d /tmp/platform-37
+          platform_jar="$(find /tmp/platform-37 -name android.jar -print -quit)"
+          test -n "$platform_jar"
+          mv "$(dirname "$platform_jar")" "$ANDROID_HOME/platforms/android-37"
+          echo "SDK 就绪：$(ls "$ANDROID_HOME/platforms")"
+
+      - name: Verify bundled MPV native assets
+        if: steps.decide.outputs.build == 'true'
+        run: bash scripts/verify_mpv_native_assets.sh --require-elf
+
+      # ── 8. 构建（只出所需 flavor，失败重试一次）───────────────────────────
+      - name: Assemble release APK
+        if: steps.decide.outputs.build == 'true'
+        env:
+          VARIANTS: ${{ inputs.variants || 'mobile-arm64' }}
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          case "$VARIANTS" in
+            mobile-arm64)       TASKS=":app:assembleMobileArm64_v8aRelease" ;;
+            mobile-arm64+armv7) TASKS=":app:assembleMobileArm64_v8aRelease :app:assembleMobileArmeabi_v7aRelease" ;;
+            all4)               TASKS=":app:assembleMobileArm64_v8aRelease :app:assembleMobileArmeabi_v7aRelease :app:assembleLeanbackArm64_v8aRelease :app:assembleLeanbackArmeabi_v7aRelease" ;;
+            *) echo "::error::未知 variants: $VARIANTS"; exit 1 ;;
+          esac
+          echo "构建任务: $TASKS"
+          attempt=1
+          while true; do
+            rm -rf Release/apk
+            set +e
+            ./gradlew $TASKS --no-daemon
+            status=$?
+            set -e
+            if [ "$status" -eq 0 ]; then break; fi
+            if [ "$attempt" -ge 2 ]; then
+              echo "::error::构建失败（第 $attempt 次，exit $status）"; exit 1
+            fi
+            echo "::warning::第 $attempt 次构建失败，20 秒后重试一次。"
+            attempt=$((attempt + 1))
+            sleep 20
+          done
+          ls -lh Release/apk/
+
+      # ── 9. 收集、改名、发布 ────────────────────────────────────────────────
+      - name: Collect & rename APKs
+        if: steps.decide.outputs.build == 'true'
+        id: collect
+        run: |
+          set -euo pipefail
+          TAG="leapmotor-14p6-2p5k-$(date +%Y%m%d%H%M)"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          mkdir -p dist
+          n=0
+          for apk in Release/apk/*.apk; do
+            [ -e "$apk" ] || continue
+            base="$(basename "$apk" .apk)"
+            cp "$apk" "dist/webhtv-4lp-${base}-${TAG}.apk"
+            n=$((n + 1))
+          done
+          if [ "$n" -eq 0 ]; then
+            echo "::error::未找到任何 APK"; exit 1
+          fi
+          echo "共收集 $n 个 APK："
+          ls -lh dist/
+
+      - name: Upload workflow artifacts
+        if: steps.decide.outputs.build == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: webhtv-4lp-leapmotor-apk
+          path: dist/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: steps.decide.outputs.build == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.collect.outputs.tag }}
+        run: |
+          set -euo pipefail
+          NOTES_FILE="$(mktemp)"
+          {
+            echo '零跑车机适配（14.6" / 2.5K）自动构建。'
+            echo
+            echo '- 上游：${{ env.UPSTREAM_REPO }}@${{ env.UPSTREAM_BRANCH }}'
+            echo "- 同步提交：$(git rev-parse --short=7 HEAD)"
+            echo '- 偏移：mobile flavor 固定横屏；sw600dp-land 宽屏资源覆盖'
+            echo '- 签名：固定 release keystore（同一签名，覆盖安装不失败）'
+          } > "$NOTES_FILE"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/*.apk --clobber
+          else
+            gh release create "$RELEASE_TAG" dist/*.apk \
+              --target "$(git rev-parse HEAD)" \
+              --title "零跑车机 14.6-inch / 2.5K · $RELEASE_TAG" \
+              --notes-file "$NOTES_FILE" \
+              --prerelease
+          fi
+
+      # ── 10. 记录已构建的 Latest Release（仅构建成功后，失败不记→下次重试）──
+      - name: Record built upstream Latest Release
+        if: steps.decide.outputs.build == 'true' && steps.latest.outputs.has_latest == 'true'
+        env:
+          LATEST_TAG: ${{ steps.latest.outputs.tag }}
+          LATEST_COMMIT: ${{ steps.latest.outputs.commit }}
+        run: |
+          set -euo pipefail
+          [ -n "$LATEST_TAG" ] || { echo "::error::Latest tag 为空，拒绝记录"; exit 1; }
+          mkdir -p .build-state
+          printf '%s\n' "$LATEST_TAG" > .build-state/latest-release.txt
+          printf '%s\n' "$LATEST_COMMIT" > .build-state/latest-commit.txt
+          git add .build-state/latest-release.txt .build-state/latest-commit.txt
+          if git diff --cached --quiet; then
+            echo "状态文件未变化（$LATEST_TAG），无需提交。"
+            exit 0
+          fi
+          git commit -m "chore: 记录已构建的上游 Latest Release $LATEST_TAG"
+          BRANCH="${{ github.ref_name }}"
+          git fetch origin "$BRANCH"
+          git push origin "HEAD:$BRANCH"
+          echo "已记录 $LATEST_TAG @ $LATEST_COMMIT"
+
+      # ── 11. 兜底：清掉未完成的合并状态 ─────────────────────────────────────
+      - name: Abort unfinished merge on failure
+        if: always()
+        run: |
+          if [ -f "$(git rev-parse --git-dir)/MERGE_HEAD" ]; then
+            echo "::warning::检测到未完成合并，执行 git merge --abort"
+            git merge --abort || true
+          fi
