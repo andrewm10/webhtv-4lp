@@ -34,6 +34,10 @@ name: Sync upstream & build (零跑车机 14.6" / 2.5K)
 #   delayed-dev-promotion.yml 每小时把 dev 分支超过 24h 的 commit 合进 main（只合代码、
 #   不出包）。因此「代码进度」看 upstream/main，「出包动作」由本 workflow 自动接管：
 #   每天检查 main 有新提交即构建，不必等上游手动点按钮。
+#   APK 与本 fork 的 Release 都发布在 andrewm10/webhtv-4lp（不是上游仓库）。
+#   gh release 必须显式 --repo / GH_REPO 指向本 fork：本 job 同时配置了
+#   upstream remote，gh 会据此推断成 Silent1566/webhtv，GITHUB_TOKEN 对该仓库
+#   无写权限 → HTTP 403 Resource not accessible by integration。
 #
 # 同步策略（沿用 andrewm10/songloft-player4lp 的 sync-upstream.yml 三条保护）
 #   1) 合并前先「报告」上游改了什么、是否命中我方补丁面；
@@ -580,9 +584,14 @@ jobs:
         if: steps.decide.outputs.build == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          # 关键：gh 会从 git remote 推断仓库，而本 job 同时存在 upstream remote，
+          # 曾导致 gh 把 release 打到 Silent1566/webhtv（token 无写权限 → HTTP 403）。
+          # GH_REPO + 每条命令的 --repo 双保险，强制落到本 fork。
+          GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ steps.collect.outputs.tag }}
         run: |
           set -euo pipefail
+          TARGET_REPO="$GITHUB_REPOSITORY"
           NOTES_FILE="$(mktemp)"
           {
             echo '零跑车机适配（14.6" / 2.5K）自动构建。'
@@ -592,10 +601,11 @@ jobs:
             echo '- 偏移：mobile flavor 固定横屏；sw600dp-land 宽屏资源覆盖'
             echo '- 签名：固定 release keystore（同一签名，覆盖安装不失败）'
           } > "$NOTES_FILE"
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" dist/*.apk --clobber
+          if gh release view "$RELEASE_TAG" --repo "$TARGET_REPO" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/*.apk --repo "$TARGET_REPO" --clobber
           else
             gh release create "$RELEASE_TAG" dist/*.apk \
+              --repo "$TARGET_REPO" \
               --target "$(git rev-parse HEAD)" \
               --title "零跑车机 14.6-inch / 2.5K · $RELEASE_TAG" \
               --notes-file "$NOTES_FILE" \
