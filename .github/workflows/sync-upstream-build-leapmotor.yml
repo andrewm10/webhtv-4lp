@@ -1,6 +1,6 @@
 name: Sync upstream & build (零跑车机 14.6" / 2.5K)
 
-# [workflow 版本标记] leapmotor-2026-12-05-v5
+# [workflow 版本标记] leapmotor-2026-12-05-v6
 # 上传后请确认远端此文件顶部就是这一行；若不是，说明上传的不是最终版，
 # 更新检查 URL / 启动图 / 产物名都不会生效。
 
@@ -318,7 +318,7 @@ jobs:
         if: steps.decide.outputs.build == 'true'
         run: |
           set -euo pipefail
-          echo "[零跑适配] workflow-version=leapmotor-2026-12-05-v5"
+          echo "[零跑适配] workflow-version=leapmotor-2026-12-05-v6"
           python3 - <<'PY'
           from pathlib import Path
 
@@ -347,8 +347,10 @@ jobs:
           print(f"[零跑适配] 已写入 {overlay}")
 
           # (3) 启动图：mobile 原为 2160x3840 竖图，横屏被 gravity=fill 严重拉伸。
-          #     改用 leanback / main 共用的 3840x2160 横图 startup_logo，
-          #     centerCrop 等比铺满，保留居中 Logo 且不变形。
+          #     改用 leanback / main 共用的 3840x2160 横图 startup_logo。
+          #     注意：gravity 只接受对齐/填充标志，没有 centerCrop 这个值（AAPT 会报
+          #     'centerCrop' is incompatible with attribute gravity）。必须写成
+          #     gravity="fill"（铺满容器）+ scaleType="centerCrop"（等比缩放裁剪）。
           splash = Path("app/src/mobile/res/drawable/mobile_startup_window_background.xml")
           if not list(Path("app/src/main/res").glob("drawable*/startup_logo.*")):
               raise SystemExit("[零跑适配] 上游缺少 @drawable/startup_logo，无法改用 leanback 启动图，已中止")
@@ -359,7 +361,8 @@ jobs:
               '    <item android:drawable="@color/startup_background" />\n'
               '    <item>\n'
               '        <bitmap\n'
-              '            android:gravity="centerCrop"\n'
+              '            android:gravity="fill"\n'
+              '            android:scaleType="centerCrop"\n'
               '            android:src="@drawable/startup_logo" />\n'
               '    </item>\n'
               '</layer-list>\n',
@@ -510,8 +513,12 @@ jobs:
             || { echo "::error::横屏补丁校验失败"; exit 1; }
           grep -q 'android:src="@drawable/startup_logo"' app/src/mobile/res/drawable/mobile_startup_window_background.xml \
             || { echo "::error::启动图横版补丁校验失败"; exit 1; }
-          grep -q 'android:gravity="centerCrop"' app/src/mobile/res/drawable/mobile_startup_window_background.xml \
+          grep -q 'android:gravity="fill"' app/src/mobile/res/drawable/mobile_startup_window_background.xml \
+            || { echo "::error::启动图 gravity 补丁校验失败"; exit 1; }
+          grep -q 'android:scaleType="centerCrop"' app/src/mobile/res/drawable/mobile_startup_window_background.xml \
             || { echo "::error::启动图 centerCrop 补丁校验失败"; exit 1; }
+          ! grep -q 'android:gravity="centerCrop"' app/src/mobile/res/drawable/mobile_startup_window_background.xml \
+            || { echo "::error::启动图 gravity 仍为非法值 centerCrop"; exit 1; }
           grep -q 'case UI_SCALE_LARGEST -> 2.0f;' app/src/main/java/com/fongmi/android/tv/setting/Setting.java \
             || { echo "::error::字体倍率补丁校验失败"; exit 1; }
           grep -q 'config.fontScale = factor;' app/src/main/java/com/fongmi/android/tv/setting/Setting.java \
