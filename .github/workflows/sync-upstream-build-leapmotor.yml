@@ -1,8 +1,18 @@
 name: Sync upstream & build (零跑车机 14.6" / 2.5K)
 
-# [workflow 版本标记] leapmotor-2026-12-05-v8
+# [workflow 版本标记] leapmotor-2026-12-05-v9
 # 上传后请确认远端此文件顶部就是这一行；若不是，说明上传的不是最终版，
 # 更新检查 URL / 启动图 / 产物名都不会生效。
+#
+# Action 版本（Node 24，规避 Node 20 弃用告警）
+#   actions/checkout@v7
+#   actions/setup-java@v6
+#   actions/setup-python@v7
+#   android-actions/setup-android@v4
+#   actions/upload-artifact@v7
+#   v6/v7 均为 Node 24 迁移；用到的输入参数（ref/fetch-depth/token、
+#   distribution/java-version/cache、python-version、packages、name/path/
+#   if-no-files-found/retention-days）在这些大版本中保持不变。
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 用途
@@ -112,7 +122,7 @@ jobs:
     steps:
       # ── 1. 检出与基础配置 ──────────────────────────────────────────────────
       - name: Checkout fork（含 .github/）
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.ref_name }}
           fetch-depth: 0
@@ -318,7 +328,7 @@ jobs:
         if: steps.decide.outputs.build == 'true'
         run: |
           set -euo pipefail
-          echo "[零跑适配] workflow-version=leapmotor-2026-12-05-v8"
+          echo "[零跑适配] workflow-version=leapmotor-2026-12-05-v9"
           python3 - <<'PY'
           from pathlib import Path
 
@@ -556,7 +566,7 @@ jobs:
       # ── 7. 构建环境（与上游 android-release.yml 保持一致）─────────────────
       - name: Set up JDK 21
         if: steps.decide.outputs.build == 'true'
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
@@ -607,13 +617,13 @@ jobs:
 
       - name: Set up Python 3.10
         if: steps.decide.outputs.build == 'true'
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.10"
 
       - name: Set up Android SDK
         if: steps.decide.outputs.build == 'true'
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
         with:
           packages: platform-tools
 
@@ -754,7 +764,7 @@ jobs:
 
       - name: Upload workflow artifacts
         if: steps.decide.outputs.build == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: webhtv-4lp-leapmotor-apk
           path: dist/*.apk
