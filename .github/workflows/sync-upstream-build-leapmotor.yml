@@ -28,12 +28,19 @@ name: Sync upstream & build (零跑车机 14.6" / 2.5K)
 #     smallestScreenWidthDp 完全不动 → sw600dp 平板布局与 ResUtil.isPad() 始终命中。
 #   · 固定签名：内嵌一份 RSA-2048 release keystore（或用 SIGN_* secrets 覆盖），
 #     每次构建都用它签 → 车机升级覆盖安装不会因签名不一致被拒。
+#   · 检查更新：所有更新 URL 改指向本 fork（andrewm10/webhtv-4lp），不再读上游；
+#     只检查稳定版（Updater 不再请求 beta 通道）。本 fork 的 Release 必须是正式版
+#     （非 prerelease），并随包上传 <flavor>-<abi>.json manifest，
+#     供 /releases/latest/download/<name>.json 命中；manifest 的 name 用带时间戳的
+#     tag，code 取 build.gradle 的 versionCode，使 AppVersion.isNewer 能正确判新。
+#   · 产物改名：webhtv-<abi>-4lp-14p6-2p5k-<时间>.apk。
 #
 # 与上游出包节奏的关系
 #   上游 android-release.yml 只有 workflow_dispatch（纯手动），无定时/无 push 触发；
 #   delayed-dev-promotion.yml 每小时把 dev 分支超过 24h 的 commit 合进 main（只合代码、
 #   不出包）。因此「代码进度」看 upstream/main，「出包动作」由本 workflow 自动接管：
-#   每天检查 main 有新提交即构建，不必等上游手动点按钮。
+#   只需在上游发布正式版（Latest）后自动构建一次，不必等上游手动点按钮；
+#   上游 pre-release 与纯代码提交都不触发。
 #   APK 与本 fork 的 Release 都发布在 andrewm10/webhtv-4lp（不是上游仓库）。
 #   gh release 必须显式 --repo / GH_REPO 指向本 fork：本 job 同时配置了
 #   upstream remote，gh 会据此推断成 Silent1566/webhtv，GITHUB_TOKEN 对该仓库
@@ -225,8 +232,14 @@ jobs:
           OUR_FILES: |
             app/src/mobile/AndroidManifest.xml
             app/src/mobile/res/values-sw600dp-land/following_fractions.xml
+            app/src/mobile/res/drawable/mobile_startup_window_background.xml
             app/src/main/java/com/fongmi/android/tv/setting/Setting.java
             app/src/test/java/com/fongmi/android/tv/setting/UiScaleContractTest.java
+            app/src/main/java/com/fongmi/android/tv/utils/Github.java
+            app/src/main/java/com/fongmi/android/tv/utils/GithubProxy.java
+            app/src/main/java/com/fongmi/android/tv/Updater.java
+            app/src/test/java/com/fongmi/android/tv/utils/GithubTest.java
+            app/src/test/java/com/fongmi/android/tv/utils/GithubProxyTest.java
             app/build.gradle
             .github/workflows/sync-upstream-build-leapmotor.yml
         run: |
@@ -324,7 +337,28 @@ jobs:
           )
           print(f"[零跑适配] 已写入 {overlay}")
 
-          # (3) 放大「界面大小」倍率，解决零跑车机字体偏小。
+          # (3) 启动图：mobile 原为 2160x3840 竖图，横屏被 gravity=fill 严重拉伸。
+          #     改用 leanback / main 共用的 3840x2160 横图 startup_logo，
+          #     centerCrop 等比铺满，保留居中 Logo 且不变形。
+          splash = Path("app/src/mobile/res/drawable/mobile_startup_window_background.xml")
+          if not list(Path("app/src/main/res").glob("drawable*/startup_logo.*")):
+              raise SystemExit("[零跑适配] 上游缺少 @drawable/startup_logo，无法改用 leanback 启动图，已中止")
+          splash.write_text(
+              '<?xml version="1.0" encoding="utf-8"?>\n'
+              '<layer-list xmlns:android="http://schemas.android.com/apk/res/android">\n'
+              '    <!-- 零跑 14.6" 2.5K 横屏：改用 leanback 横图 + centerCrop，避免竖图拉伸 -->\n'
+              '    <item android:drawable="@color/startup_background" />\n'
+              '    <item>\n'
+              '        <bitmap\n'
+              '            android:gravity="centerCrop"\n'
+              '            android:src="@drawable/startup_logo" />\n'
+              '    </item>\n'
+              '</layer-list>\n',
+              encoding="utf-8",
+          )
+          print("[零跑适配] 启动图已改为 leanback 横版 3840x2160 + centerCrop")
+
+          # (4) 放大「界面大小」倍率，解决零跑车机字体偏小。
           #     注意：select_ui_scale 数组与 UI_SCALE_OPTIONS 常量存在一位错位——
           #     UI 第 4 档「标准」实际对应 MILD_COMPACT，第 5 档「稍大」对应 STANDARD。
           #     按 UI 字面实现：标准 1.0 / 稍大 1.25 / 较大 1.5 / 大 1.75 / 特大 2.0。
@@ -350,7 +384,7 @@ jobs:
           scale.write_text(s, encoding="utf-8")
           print("[零跑适配] 界面大小倍率：更小0.8 紧凑0.85 较紧凑0.9 标准1.0 稍大1.25 较大1.5 大1.75 特大2.0")
 
-          # (4) 只放大字体，不改布局坐标系：参照 leanback 的 BaseActivity 从不调用
+          # (5) 只放大字体，不改布局坐标系：参照 leanback 的 BaseActivity 从不调用
           #     wrapUiScale、configuration 尺寸字段永不被改写，避免大倍率压缩
           #     smallestScreenWidthDp 跌破 600dp 后退回手机样式。
           #     项目所有 android:textSize 均为 sp → fontScale 是精确钩子。
@@ -398,11 +432,77 @@ jobs:
                   t = t.replace(old, new)
               test.write_text(t, encoding="utf-8")
               print("[零跑适配] 已同步 UiScaleContractTest 倍率与 fontScale 断言")
+
+          # (6) 检查更新指向本 fork：上游把更新 URL 硬编码到 Silent1566/webhtv
+          #     与 CNB 镜像；本 fork 的 Releases 在 andrewm10/webhtv-4lp，不改就
+          #     永远检查不到我们自己的包。
+          update_files = {
+              "app/src/main/java/com/fongmi/android/tv/utils/Github.java": [
+                  ("Silent1566/webhtv", "andrewm10/webhtv-4lp"),
+                  ("cnb.cool/fish2035/webhtv-release/-/git/raw/main/apk", "github.com/andrewm10/webhtv-4lp/releases/latest/download"),
+              ],
+              "app/src/main/java/com/fongmi/android/tv/utils/GithubProxy.java": [
+                  ("Silent1566/webhtv", "andrewm10/webhtv-4lp"),
+              ],
+              "app/src/test/java/com/fongmi/android/tv/utils/GithubTest.java": [
+                  ("Silent1566/webhtv", "andrewm10/webhtv-4lp"),
+                  ("cnb.cool/fish2035/webhtv-release/-/git/raw/main/apk", "github.com/andrewm10/webhtv-4lp/releases/latest/download"),
+              ],
+              "app/src/test/java/com/fongmi/android/tv/utils/GithubProxyTest.java": [
+                  ("Silent1566/webhtv", "andrewm10/webhtv-4lp"),
+              ],
+          }
+          for rel, pairs in update_files.items():
+              p = Path(rel)
+              if not p.exists():
+                  raise SystemExit(f"[零跑适配] 更新检查文件缺失：{rel}")
+              s = p.read_text(encoding="utf-8")
+              for old, new in pairs:
+                  if old in s:
+                      s = s.replace(old, new)
+                  elif new not in s:
+                      raise SystemExit(f"[零跑适配] {rel} 既未找到 {old} 也未找到 {new}，上游结构可能变化，已中止")
+              p.write_text(s, encoding="utf-8")
+          print("[零跑适配] 检查更新 URL 已指向 andrewm10/webhtv-4lp")
+
+          # (7) 只保留稳定版检查：Updater 不再提交 beta 通道请求，beta 保持
+          #     空对象，UpdateDialog 的 beta 行会自动隐藏。
+          updater = Path("app/src/main/java/com/fongmi/android/tv/Updater.java")
+          u = updater.read_text(encoding="utf-8")
+          old_bg = (
+              "        long deadline = SystemClock.elapsedRealtime() + UPDATE_CHECK_TIMEOUT_MS;\n"
+              "        Future<Update> stableFuture = Task.executor().submit(() -> getUpdate(Update.CHANNEL_STABLE));\n"
+              "        Future<Update> betaFuture = Task.executor().submit(() -> getUpdate(Update.CHANNEL_BETA));\n"
+              "        stable = awaitUpdate(stableFuture, Update.CHANNEL_STABLE, deadline);\n"
+              "        beta = awaitUpdate(betaFuture, Update.CHANNEL_BETA, deadline);\n"
+              "        if (!stable.hasUpdate() && !beta.hasUpdate()) {\n"
+              "            if (forceCheck && (stable.hasManifest() || beta.hasManifest())) {\n"
+          )
+          new_bg = (
+              "        long deadline = SystemClock.elapsedRealtime() + UPDATE_CHECK_TIMEOUT_MS;\n"
+              "        // 零跑车机 fork：只检查稳定版，不再请求 beta 通道；beta 保持空对象以兼容\n"
+              "        // UpdateDialog 的双通道渲染逻辑（beta 无 manifest 时该行自动隐藏）。\n"
+              "        Future<Update> stableFuture = Task.executor().submit(() -> getUpdate(Update.CHANNEL_STABLE));\n"
+              "        stable = awaitUpdate(stableFuture, Update.CHANNEL_STABLE, deadline);\n"
+              "        beta = Update.empty(Update.CHANNEL_BETA);\n"
+              "        if (!stable.hasUpdate()) {\n"
+              "            if (forceCheck && stable.hasManifest()) {\n"
+          )
+          if u.count(old_bg) == 1:
+              u = u.replace(old_bg, new_bg)
+          elif "只检查稳定版，不再请求 beta 通道" not in u:
+              raise SystemExit(f"[零跑适配] Updater.doInBackground 匹配 {u.count(old_bg)} 处（预期 1，或已打补丁），已中止")
+          updater.write_text(u, encoding="utf-8")
+          print("[零跑适配] 检查更新已改为仅稳定版（beta 通道不再请求）")
           PY
 
           # 校验补丁确实生效，避免上游改写后静默失效。
           grep -q 'android:screenOrientation="userLandscape"' app/src/mobile/AndroidManifest.xml \
             || { echo "::error::横屏补丁校验失败"; exit 1; }
+          grep -q 'android:src="@drawable/startup_logo"' app/src/mobile/res/drawable/mobile_startup_window_background.xml \
+            || { echo "::error::启动图横版补丁校验失败"; exit 1; }
+          grep -q 'android:gravity="centerCrop"' app/src/mobile/res/drawable/mobile_startup_window_background.xml \
+            || { echo "::error::启动图 centerCrop 补丁校验失败"; exit 1; }
           grep -q 'case UI_SCALE_LARGEST -> 2.0f;' app/src/main/java/com/fongmi/android/tv/setting/Setting.java \
             || { echo "::error::字体倍率补丁校验失败"; exit 1; }
           grep -q 'config.fontScale = factor;' app/src/main/java/com/fongmi/android/tv/setting/Setting.java \
@@ -410,6 +510,10 @@ jobs:
           if grep -q 'config.smallestScreenWidthDp =' app/src/main/java/com/fongmi/android/tv/setting/Setting.java; then
             echo "::error::smallestScreenWidthDp 仍被改写，可能退回手机样式"; exit 1
           fi
+          grep -q 'github.com/andrewm10/webhtv-4lp' app/src/main/java/com/fongmi/android/tv/utils/Github.java \
+            || { echo "::error::检查更新 URL 补丁校验失败"; exit 1; }
+          grep -q '只检查稳定版' app/src/main/java/com/fongmi/android/tv/Updater.java \
+            || { echo "::error::仅稳定版检查补丁校验失败"; exit 1; }
           echo "=== 零跑适配已重新应用 ==="
 
       # ── 6. 提交并推回 fork ─────────────────────────────────────────────────
@@ -550,19 +654,61 @@ jobs:
           ls -lh Release/apk/
 
       # ── 9. 收集、改名、发布 ────────────────────────────────────────────────
-      - name: Collect & rename APKs
+      - name: Collect & rename APKs + generate stable manifests
         if: steps.decide.outputs.build == 'true'
         id: collect
         run: |
           set -euo pipefail
-          TAG="leapmotor-14p6-2p5k-$(date +%Y%m%d%H%M)"
+          TS="$(date +%Y%m%d%H%M)"
+          TAG="leapmotor-14p6-2p5k-${TS}"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          VERSION_NAME="$(sed -n 's/^[[:space:]]*versionName[[:space:]]*"\([^"]*\)".*/\1/p' app/build.gradle | head -1)"
+          VERSION_CODE="$(sed -n 's/^[[:space:]]*versionCode[[:space:]]*\([0-9][0-9]*\).*/\1/p' app/build.gradle | head -1)"
+          [ -n "$VERSION_NAME" ] && [ -n "$VERSION_CODE" ] || { echo "::error::读取 versionName/versionCode 失败"; exit 1; }
+          DOWNLOAD_BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
           mkdir -p dist
           n=0
           for apk in Release/apk/*.apk; do
             [ -e "$apk" ] || continue
             base="$(basename "$apk" .apk)"
-            cp "$apk" "dist/webhtv-4lp-${base}-${TAG}.apk"
+            # 零跑车机固定 ARM64 车机包；其他 ABI 保留原 flavor-abi 标识。
+            case "$base" in
+              *arm64_v8a*) abi="arm64_v8a" ;;
+              *armeabi_v7a*) abi="armeabi_v7a" ;;
+              *) abi="$base" ;;
+            esac
+            apk_name="webhtv-${abi}-4lp-14p6-2p5k-${TS}.apk"
+            cp "$apk" "dist/${apk_name}"
+            # manifest 名必须匹配 Updater.getName() = <flavor>-<abi>，
+            # 否则 /releases/latest/download/<name>.json 检查不到版本。
+            case "$base" in
+              mobile-*) manifest_name="mobile-${abi}.json" ;;
+              leanback-*) manifest_name="leanback-${abi}.json" ;;
+              *) manifest_name="${base}.json" ;;
+            esac
+            APK_NAME="$apk_name" MANIFEST_NAME="$manifest_name" \
+            MANIFEST_TAG="$TAG" VERSION_NAME="$VERSION_NAME" VERSION_CODE="$VERSION_CODE" \
+            DOWNLOAD_BASE="$DOWNLOAD_BASE" python3 - <<'PY'
+          import hashlib, json, os
+          apk_name = os.environ["APK_NAME"]
+          with open("dist/" + apk_name, "rb") as fh:
+              content = fh.read()
+          url = os.environ["DOWNLOAD_BASE"] + "/" + apk_name
+          data = {
+              "name": os.environ["MANIFEST_TAG"],
+              "versionName": os.environ["VERSION_NAME"],
+              "desc": "零跑车机 14.6-inch / 2.5K 适配自动构建",
+              "channel": "stable",
+              "code": int(os.environ["VERSION_CODE"]),
+              "apk": url,
+              "size": len(content),
+              "sha256": hashlib.sha256(content).hexdigest(),
+              "downloads": {"github": {"url": url}},
+          }
+          with open("dist/" + os.environ["MANIFEST_NAME"], "w", encoding="utf-8") as fh:
+              json.dump(data, fh, ensure_ascii=False, indent=2)
+          print("[manifest]", os.environ["MANIFEST_NAME"], "->", apk_name)
+          PY
             n=$((n + 1))
           done
           if [ "$n" -eq 0 ]; then
@@ -602,14 +748,15 @@ jobs:
             echo '- 签名：固定 release keystore（同一签名，覆盖安装不失败）'
           } > "$NOTES_FILE"
           if gh release view "$RELEASE_TAG" --repo "$TARGET_REPO" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" dist/*.apk --repo "$TARGET_REPO" --clobber
+            gh release upload "$RELEASE_TAG" dist/*.apk dist/*.json --repo "$TARGET_REPO" --clobber
           else
-            gh release create "$RELEASE_TAG" dist/*.apk \
+            # 必须是正式版（非 prerelease）：Updater 的稳定版检查走
+            # /releases/latest/download/<flavor>-<abi>.json，prerelease 不会被命中。
+            gh release create "$RELEASE_TAG" dist/*.apk dist/*.json \
               --repo "$TARGET_REPO" \
               --target "$(git rev-parse HEAD)" \
               --title "零跑车机 14.6-inch / 2.5K · $RELEASE_TAG" \
-              --notes-file "$NOTES_FILE" \
-              --prerelease
+              --notes-file "$NOTES_FILE"
           fi
 
       # ── 10. 记录已构建的 Latest Release（仅构建成功后，失败不记→下次重试）──
