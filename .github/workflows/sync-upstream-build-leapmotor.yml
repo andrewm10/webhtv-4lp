@@ -1,6 +1,6 @@
 name: Sync upstream & build (零跑车机 14.6" / 2.5K)
 
-# [workflow 版本标记] leapmotor-2026-12-05-v7
+# [workflow 版本标记] leapmotor-2026-12-05-v8
 # 上传后请确认远端此文件顶部就是这一行；若不是，说明上传的不是最终版，
 # 更新检查 URL / 启动图 / 产物名都不会生效。
 
@@ -318,7 +318,7 @@ jobs:
         if: steps.decide.outputs.build == 'true'
         run: |
           set -euo pipefail
-          echo "[零跑适配] workflow-version=leapmotor-2026-12-05-v7"
+          echo "[零跑适配] workflow-version=leapmotor-2026-12-05-v8"
           python3 - <<'PY'
           from pathlib import Path
 
@@ -692,6 +692,10 @@ jobs:
           # 复用构建步骤生成的 TAG，保证 APK 的 BUILD_TAG 与 manifest 的 name 完全一致。
           TAG="${{ steps.build.outputs.tag }}"
           [ -n "$TAG" ] || { echo "::error::构建步骤未输出 tag"; exit 1; }
+          # APK 文件名用的日期从 TAG 派生（leapmotor-20261205 -> 20261205），
+          # 不另算 date，避免与构建步骤跨午夜不一致，也避免 TS 未定义。
+          TS="${TAG#leapmotor-}"
+          [ -n "$TS" ] || { echo "::error::无法从 TAG 派生日期: $TAG"; exit 1; }
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           VERSION_NAME="$(sed -n 's/^[[:space:]]*versionName[[:space:]]*"\([^"]*\)".*/\1/p' app/build.gradle | head -1)"
           VERSION_CODE="$(sed -n 's/^[[:space:]]*versionCode[[:space:]]*\([0-9][0-9]*\).*/\1/p' app/build.gradle | head -1)"
