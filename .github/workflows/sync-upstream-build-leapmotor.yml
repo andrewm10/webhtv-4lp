@@ -31,9 +31,9 @@ name: Sync upstream & build (零跑车机 14.6" / 2.5K)
 #   · 检查更新：所有更新 URL 改指向本 fork（andrewm10/webhtv-4lp），不再读上游；
 #     只检查稳定版（Updater 不再请求 beta 通道）。本 fork 的 Release 必须是正式版
 #     （非 prerelease），并随包上传 <flavor>-<abi>.json manifest，
-#     供 /releases/latest/download/<name>.json 命中；manifest 的 name 用带时间戳的
+#     供 /releases/latest/download/<name>.json 命中；manifest 的 name 用带日期的
 #     tag，code 取 build.gradle 的 versionCode，使 AppVersion.isNewer 能正确判新。
-#   · 产物改名：webhtv-<abi>-4lp-14p6-2p5k-<时间>.apk。
+#   · 产物改名：webhtv-<abi>-4lp-14p6-2p5k-<日期>.apk（tag 同样只到天）。
 #
 # 与上游出包节奏的关系
 #   上游 android-release.yml 只有 workflow_dispatch（纯手动），无定时/无 push 触发；
@@ -659,7 +659,9 @@ jobs:
         id: collect
         run: |
           set -euo pipefail
-          TS="$(date +%Y%m%d%H%M)"
+          # 只到天：同一天重复构建会复用同一个 tag / APK 文件名，
+          # 配合 gh release upload --clobber 覆盖旧资产，避免一天堆多个 release。
+          TS="$(date +%Y%m%d)"
           TAG="leapmotor-14p6-2p5k-${TS}"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           VERSION_NAME="$(sed -n 's/^[[:space:]]*versionName[[:space:]]*"\([^"]*\)".*/\1/p' app/build.gradle | head -1)"
