@@ -15,12 +15,13 @@ public class UiScaleContractTest {
     public void scaleOptionsSupportCompactStandardAndLargerTouchLayouts() throws Exception {
         String setting = read("app/src/main/java/com/fongmi/android/tv/setting/Setting.java");
         assertTrue(setting.contains("UI_SCALE_SMALLER -> 0.8f"));
-        assertTrue(setting.contains("UI_SCALE_STANDARD -> 1.0f"));
-        assertTrue(setting.contains("UI_SCALE_LARGE -> 1.1f"));
-        assertTrue(setting.contains("UI_SCALE_LARGER -> 1.2f"));
-        assertTrue(setting.contains("UI_SCALE_LARGEST -> 1.3f"));
-        assertTrue(setting.contains("int baseDensity = metrics.densityDpi;"));
-        assertFalse(setting.contains("stableDensity * factor"));
+        assertTrue(setting.contains("UI_SCALE_STANDARD -> 1.25f"));
+        assertTrue(setting.contains("UI_SCALE_LARGE -> 1.5f"));
+        assertTrue(setting.contains("UI_SCALE_LARGER -> 1.75f"));
+        assertTrue(setting.contains("UI_SCALE_LARGEST -> 2.0f"));
+        assertTrue(setting.contains("config.fontScale = factor;"));
+        assertFalse(setting.contains("config.densityDpi ="));
+        assertFalse(setting.contains("config.smallestScreenWidthDp ="));
         assertTrue(setting.contains("UI_SCALE_SMALLER, UI_SCALE_MORE_COMPACT"));
         assertTrue(setting.contains("UI_SCALE_STANDARD, UI_SCALE_LARGE, UI_SCALE_LARGER, UI_SCALE_LARGEST"));
     }

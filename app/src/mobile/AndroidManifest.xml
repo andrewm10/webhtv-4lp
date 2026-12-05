@@ -23,7 +23,7 @@
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
             android:exported="true"
             android:launchMode="singleTop"
-            android:screenOrientation="fullUser"
+            android:screenOrientation="userLandscape"
             android:theme="@style/Theme.Splash"
             android:windowSoftInputMode="adjustPan">
             <intent-filter>
@@ -108,43 +108,43 @@
         <activity
             android:name=".ui.activity.SearchActivity"
             android:configChanges="screenSize|smallestScreenSize|screenLayout"
-            android:screenOrientation="fullUser"
+            android:screenOrientation="userLandscape"
             android:windowSoftInputMode="adjustPan" />
 
         <activity
             android:name=".ui.activity.AppBrandingActivity"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
-            android:screenOrientation="fullUser" />
+            android:screenOrientation="userLandscape" />
 
         <activity
             android:name=".ui.activity.PluginManagerActivity"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
-            android:screenOrientation="fullUser" />
+            android:screenOrientation="userLandscape" />
 
         <activity
             android:name=".ui.activity.FileActivity"
             android:configChanges="screenSize|smallestScreenSize|screenLayout"
-            android:screenOrientation="fullUser" />
+            android:screenOrientation="userLandscape" />
 
         <activity
             android:name=".ui.activity.FolderActivity"
             android:configChanges="screenSize|smallestScreenSize|screenLayout"
-            android:screenOrientation="fullUser" />
+            android:screenOrientation="userLandscape" />
 
         <activity
             android:name=".ui.activity.HistoryActivity"
             android:configChanges="screenSize|smallestScreenSize|screenLayout"
-            android:screenOrientation="fullUser" />
+            android:screenOrientation="userLandscape" />
 
         <activity
             android:name=".ui.activity.ViewingReportActivity"
             android:configChanges="screenSize|smallestScreenSize|screenLayout"
-            android:screenOrientation="fullUser" />
+            android:screenOrientation="userLandscape" />
 
         <activity
             android:name=".ui.activity.KeepActivity"
             android:configChanges="screenSize|smallestScreenSize|screenLayout"
-            android:screenOrientation="fullUser" />
+            android:screenOrientation="userLandscape" />
 
         <activity
             android:name=".ui.activity.LiveActivity"
@@ -152,27 +152,27 @@
             android:exported="true"
             android:launchMode="singleTop"
             android:parentActivityName=".ui.activity.HomeActivity"
-            android:screenOrientation="fullUser"
+            android:screenOrientation="userLandscape"
             android:supportsPictureInPicture="true" />
 
         <activity
             android:name=".ui.activity.ScanActivity"
             android:configChanges="screenSize|smallestScreenSize|screenLayout"
-            android:screenOrientation="fullUser" />
+            android:screenOrientation="userLandscape" />
 
         <activity
             android:name=".ui.activity.VideoActivity"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|uiMode|orientation"
             android:launchMode="singleTop"
             android:parentActivityName=".ui.activity.HomeActivity"
-            android:screenOrientation="fullUser"
+            android:screenOrientation="userLandscape"
             android:supportsPictureInPicture="true" />
 
         <activity
             android:name=".ui.activity.TmdbDetailActivity"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|uiMode|orientation"
             android:parentActivityName=".ui.activity.HomeActivity"
-            android:screenOrientation="fullUser"
+            android:screenOrientation="userLandscape"
             android:supportsPictureInPicture="true" />
 
         <activity
@@ -180,19 +180,19 @@
             android:configChanges="screenSize|smallestScreenSize|screenLayout|uiMode|orientation"
             android:exported="false"
             android:parentActivityName=".ui.activity.HomeActivity"
-            android:screenOrientation="fullUser" />
+            android:screenOrientation="userLandscape" />
 
         <activity
             android:name=".ui.activity.TmdbPersonActivity"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|uiMode|orientation"
             android:parentActivityName=".ui.activity.HomeActivity"
-            android:screenOrientation="fullUser" />
+            android:screenOrientation="userLandscape" />
 
         <activity
             android:name=".ui.activity.AudioActivity"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|uiMode|orientation"
             android:parentActivityName=".ui.activity.HomeActivity"
-            android:screenOrientation="fullUser" />
+            android:screenOrientation="userLandscape" />
 
         <receiver
             android:name=".receiver.ShortcutReceiver"

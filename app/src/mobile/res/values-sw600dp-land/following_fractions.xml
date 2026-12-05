@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 零跑 14.6" 2.5K 横屏：宽屏下操作区占比调小 -->
+    <fraction name="following_action_basis">15%</fraction>
+</resources>

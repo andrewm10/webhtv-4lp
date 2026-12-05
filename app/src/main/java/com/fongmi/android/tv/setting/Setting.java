@@ -493,17 +493,10 @@ public class Setting {
         if (scale == UI_SCALE_FOLLOW_SYSTEM) return context;
         float factor = getUiScaleFactor(scale);
         Configuration config = new Configuration(context.getResources().getConfiguration());
-        DisplayMetrics metrics = context.getResources().getDisplayMetrics();
-        // Scale from the density currently selected by the system. Using the device's
-        // stable density makes the same option behave differently on phones, head units
-        // and virtual machines whose default display size overrides the stable density.
-        int baseDensity = metrics.densityDpi;
-        int densityDpi = Math.max(DisplayMetrics.DENSITY_LOW, Math.round(baseDensity * factor));
-        config.densityDpi = densityDpi;
-        config.fontScale = 1.0f;
-        config.screenWidthDp = pxToDp(metrics.widthPixels, densityDpi);
-        config.screenHeightDp = pxToDp(metrics.heightPixels, densityDpi);
-        config.smallestScreenWidthDp = Math.min(config.screenWidthDp, config.screenHeightDp);
+        // 参照 leanback：只改 fontScale，不改写 densityDpi / screenWidthDp /
+        // smallestScreenWidthDp。项目所有 android:textSize 均为 sp，字体可按倍率
+        // 精确放大；dp 布局坐标系与 sw600dp 判定保持不变，绝不退回手机样式。
+        config.fontScale = factor;
         return context.createConfigurationContext(config);
     }
 
@@ -512,11 +505,11 @@ public class Setting {
             case UI_SCALE_SMALLER -> 0.8f;
             case UI_SCALE_MORE_COMPACT -> 0.85f;
             case UI_SCALE_COMPACT -> 0.9f;
-            case UI_SCALE_MILD_COMPACT -> 0.95f;
-            case UI_SCALE_STANDARD -> 1.0f;
-            case UI_SCALE_LARGE -> 1.1f;
-            case UI_SCALE_LARGER -> 1.2f;
-            case UI_SCALE_LARGEST -> 1.3f;
+            case UI_SCALE_MILD_COMPACT -> 1.0f;
+            case UI_SCALE_STANDARD -> 1.25f;
+            case UI_SCALE_LARGE -> 1.5f;
+            case UI_SCALE_LARGER -> 1.75f;
+            case UI_SCALE_LARGEST -> 2.0f;
             default -> 1.0f;
         };
     }
