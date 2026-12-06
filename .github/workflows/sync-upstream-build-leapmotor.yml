@@ -1,11 +1,13 @@
 name: Sync upstream & build (零跑车机 14.6" / 2.5K)
 
-# [workflow 版本标记] leapmotor-2026-12-06-v10
+# [workflow 版本标记] leapmotor-2026-12-06-v11
 # 上传后请确认远端此文件顶部就是这一行；若不是，说明上传的不是最终版，
 # 检查更新 URL / leanback flavor / 产物名都不会生效。
 # v10：改用 leanback flavor —— 原生 sensorLandscape 横屏、横版启动图、
 #      AndroidAutoSize 按 960x540 设计尺寸等比放大（字和布局一起缩放，
 #      默认「跟随系统」不叠加 fontScale），彻底解决 mobile 版字大布局挤的问题。
+# v11：依赖仓库重排 —— google()/jitpack/阿里云镜像前置，mavenCentral 兜底，
+#      规避 leanback 与 AndroidAutoSize 在 CI 上被 Maven Central 429 限流。
 #
 # Action 版本（Node 24，规避 Node 20 弃用告警）
 #   actions/checkout@v7
@@ -253,6 +255,7 @@ jobs:
             app/src/test/java/com/fongmi/android/tv/utils/GithubTest.java
             app/src/test/java/com/fongmi/android/tv/utils/GithubProxyTest.java
             app/build.gradle
+            settings.gradle
             .github/workflows/sync-upstream-build-leapmotor.yml
         run: |
           set +e
@@ -326,9 +329,45 @@ jobs:
         if: steps.decide.outputs.build == 'true'
         run: |
           set -euo pipefail
-          echo "[零跑适配] workflow-version=leapmotor-2026-12-05-v9"
+          echo "[零跑适配] workflow-version=leapmotor-2026-12-06-v11"
           python3 - <<'PY'
           from pathlib import Path
+
+          # (0) 依赖仓库顺序：leanback 在 Google Maven，AndroidAutoSize 在 JitPack。
+          #     上游 settings.gradle 把 mavenCentral() 放在两者前面，CI 上 Maven Central
+          #     返回 429 Too Many Requests 时 Gradle 直接失败（不会自动 fallback）。
+          #     把 google() / jitpack / 阿里云镜像前置，mavenCentral 仅作兜底。
+          settings = Path("settings.gradle")
+          st = settings.read_text(encoding="utf-8")
+          old_repos = (
+              '        maven { url = uri("$rootDir/third_party/maven") }\n'
+              '        mavenCentral()\n'
+              '        google()\n'
+              '        maven { url = "https://maven.aliyun.com/repository/public" }\n'
+              '        maven { url = "https://maven.aliyun.com/repository/google" }\n'
+              '        flatDir { dirs "$rootDir/app/libs" }\n'
+              '        maven { url = "https://jitpack.io" }'
+          )
+          new_repos = (
+              '        maven { url = uri("$rootDir/third_party/maven") }\n'
+              '        // 零跑车机构建：google() 提供 androidx.leanback，jitpack 提供 AndroidAutoSize，\n'
+              '        // 阿里云 public 是 Maven Central 的镜像。三者前置，避免这些依赖先打到\n'
+              '        // repo.maven.apache.org 触发 429 Too Many Requests。\n'
+              '        google()\n'
+              '        maven { url = "https://jitpack.io" }\n'
+              '        maven { url = "https://maven.aliyun.com/repository/public" }\n'
+              '        mavenCentral()\n'
+              '        maven { url = "https://maven.aliyun.com/repository/google" }\n'
+              '        flatDir { dirs "$rootDir/app/libs" }'
+          )
+          if old_repos in st:
+              st = st.replace(old_repos, new_repos, 1)
+              settings.write_text(st, encoding="utf-8")
+              print("[零跑适配] 依赖仓库重排：google/jitpack/阿里云前置，mavenCentral 兜底")
+          elif new_repos in st or 'maven { url = "https://jitpack.io" }\n        mavenCentral()' in st:
+              print("[零跑适配] 依赖仓库顺序已是零跑版，跳过")
+          else:
+              raise SystemExit("[零跑适配] settings.gradle 仓库块未匹配预期，已中止")
 
           # (1) 物理横屏车机：禁止切竖屏。fullUser -> userLandscape。
           #     仅改 mobile flavor；leanback（电视遥控器版）保持原样。
@@ -538,6 +577,15 @@ jobs:
             || { echo "::error::检查更新 URL 补丁校验失败"; exit 1; }
           grep -q '只检查稳定版' app/src/main/java/com/fongmi/android/tv/Updater.java \
             || { echo "::error::仅稳定版检查补丁校验失败"; exit 1; }
+          # 只校验 dependencyResolutionManagement 块：pluginManagement 里也有
+          # 一个 mavenCentral()（给 Gradle 插件用），不能拿它作比较基准。
+          REPOS="$(awk '/dependencyResolutionManagement/{f=1} f' settings.gradle)"
+          MC_LINE="$(printf '%s\n' "$REPOS" | grep -n '^[[:space:]]*mavenCentral()' | head -1 | cut -d: -f1)"
+          GG_LINE="$(printf '%s\n' "$REPOS" | grep -n '^[[:space:]]*google()' | head -1 | cut -d: -f1)"
+          JP_LINE="$(printf '%s\n' "$REPOS" | grep -n 'jitpack.io' | tail -1 | cut -d: -f1)"
+          [ -n "$MC_LINE" ] && [ -n "$GG_LINE" ] && [ -n "$JP_LINE" ] \
+            && [ "$GG_LINE" -lt "$MC_LINE" ] && [ "$JP_LINE" -lt "$MC_LINE" ] \
+            || { echo "::error::依赖仓库补丁校验失败（google/jitpack 需在 mavenCentral 之前）"; exit 1; }
           echo "=== 零跑适配已重新应用 ==="
 
       # ── 6. 提交并推回 fork ─────────────────────────────────────────────────
