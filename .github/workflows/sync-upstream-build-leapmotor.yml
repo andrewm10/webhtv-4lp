@@ -1,8 +1,11 @@
 name: Sync upstream & build (零跑车机 14.6" / 2.5K)
 
-# [workflow 版本标记] leapmotor-2026-12-05-v9
+# [workflow 版本标记] leapmotor-2026-12-06-v10
 # 上传后请确认远端此文件顶部就是这一行；若不是，说明上传的不是最终版，
-# 更新检查 URL / 启动图 / 产物名都不会生效。
+# 检查更新 URL / leanback flavor / 产物名都不会生效。
+# v10：改用 leanback flavor —— 原生 sensorLandscape 横屏、横版启动图、
+#      AndroidAutoSize 按 960x540 设计尺寸等比放大（字和布局一起缩放，
+#      默认「跟随系统」不叠加 fontScale），彻底解决 mobile 版字大布局挤的问题。
 #
 # Action 版本（Node 24，规避 Node 20 弃用告警）
 #   actions/checkout@v7
@@ -26,20 +29,15 @@ name: Sync upstream & build (零跑车机 14.6" / 2.5K)
 #   tag 不变就跳过，避免每天空跑 Gradle。构建发布成功后才写记录，失败不记、下次重试。
 #
 # 零跑中控屏适配说明（14.6 英寸 / 2.5K）
-#   · 车机屏幕物理横装且不可旋转 → mobile flavor 的 Activity 从 fullUser 改为
-#     userLandscape（允许正反横屏，但绝不切到竖屏）；leanback  flavor 不动。
-#   · 14.6" 2.5K（常见 2560×1600）约 207 ppi，Android 会按系统 density 自动
-#     缩放；本项目的 ResUtil.isPad() 以 sw>=600dp 判定平板布局，横屏下天然命中
-#     values-sw600dp / layout-sw600dp-land。额外提供 values-sw600dp-land 覆盖，
-#     让宽屏下「关注/操作区」占比更适合车机大屏。
-#   · 车机 SoC 为 ARM64 → 默认只出 mobile-arm64_v8a（触摸屏版），可通过
-#     workflow_dispatch 的 variants 输入改选其他产物。
-#   · 字体偏小：改写 Setting.getUiScaleFactor() 的「界面大小」倍率表
-#     （标准1.0 / 稍大1.25 / 较大1.5 / 大1.75 / 特大2.0），并同步契约测试。
-#   · 绝不退回手机样式：参照 leanback 的 BaseActivity（只 wrapLanguage、从不调用
-#     wrapUiScale），把 mobile 的 wrapUiScale 改为「只设 fontScale」。项目所有
-#     android:textSize 都是 sp，故字体照样按倍率放大，而 densityDpi / screenWidthDp /
-#     smallestScreenWidthDp 完全不动 → sw600dp 平板布局与 ResUtil.isPad() 始终命中。
+#   · 默认产物改为 leanback-arm64_v8a（TV 版）。leanback 原生就是横屏
+#     （sensorLandscape）、横版启动图，且用 AndroidAutoSize 按 960x540 设计尺寸
+#     等比缩放——字与布局同比例放大，不会出现 mobile 版「字大布局挤」的问题。
+#     「界面大小」保持「跟随系统」即可；TV 版不使用 fontScale 倍率补丁。
+#   · mobile flavor 的补丁（userLandscape 横屏、sw600dp-land 关注区、横版启动图、
+#     fontScale 倍率表）仍保留在重打脚本中，供 variants 选回 mobile-* 时使用；
+#     默认构建 leanback 时这些补丁不参与编译，不影响出包。
+#   · 检查更新 / 稳定版 manifest / 固定签名 / tag 与产物命名是 main 共享逻辑，
+#     对 leanback 与 mobile 一视同仁。
 #   · 固定签名：内嵌一份 RSA-2048 release keystore（或用 SIGN_* secrets 覆盖），
 #     每次构建都用它签 → 车机升级覆盖安装不会因签名不一致被拒。
 #   · 检查更新：所有更新 URL 改指向本 fork（andrewm10/webhtv-4lp），不再读上游；
@@ -86,13 +84,13 @@ on:
         options: [sync, report, build_only]
         default: sync
       variants:
-        description: "要构建的产物（车机默认 mobile-arm64）"
+        description: "要构建的产物（车机默认 leanback-arm64，等比缩放不挤）"
         type: choice
         options:
-          - mobile-arm64        # mobileArm64_v8a，车机推荐
-          - mobile-arm64+armv7  # mobile 两个 ABI
+          - leanback-arm64      # leanbackArm64_v8a，TV 等比缩放，车机推荐
+          - leanback-arm64+armv7  # leanback 两个 ABI
           - all4                # mobile + leanback，两个 ABI
-        default: mobile-arm64
+        default: leanback-arm64
       force_build:
         description: "忽略「上游无新提交」门禁，强制走一遍同步+构建"
         type: boolean
@@ -652,7 +650,7 @@ jobs:
         if: steps.decide.outputs.build == 'true'
         id: build
         env:
-          VARIANTS: ${{ inputs.variants || 'mobile-arm64' }}
+          VARIANTS: ${{ inputs.variants || 'leanback-arm64' }}
         run: |
           set -euo pipefail
           # 关键：把本次 tag 注入 APK 的 BuildConfig.BUILD_TAG。
@@ -668,9 +666,11 @@ jobs:
           echo "注入 WEBHTV_RELEASE_TAG=$TAG"
           chmod +x ./gradlew
           case "$VARIANTS" in
-            mobile-arm64)       TASKS=":app:assembleMobileArm64_v8aRelease" ;;
-            mobile-arm64+armv7) TASKS=":app:assembleMobileArm64_v8aRelease :app:assembleMobileArmeabi_v7aRelease" ;;
-            all4)               TASKS=":app:assembleMobileArm64_v8aRelease :app:assembleMobileArmeabi_v7aRelease :app:assembleLeanbackArm64_v8aRelease :app:assembleLeanbackArmeabi_v7aRelease" ;;
+            leanback-arm64)       TASKS=":app:assembleLeanbackArm64_v8aRelease" ;;
+            leanback-arm64+armv7) TASKS=":app:assembleLeanbackArm64_v8aRelease :app:assembleLeanbackArmeabi_v7aRelease" ;;
+            mobile-arm64)         TASKS=":app:assembleMobileArm64_v8aRelease" ;;
+            mobile-arm64+armv7)   TASKS=":app:assembleMobileArm64_v8aRelease :app:assembleMobileArmeabi_v7aRelease" ;;
+            all4)                 TASKS=":app:assembleMobileArm64_v8aRelease :app:assembleMobileArmeabi_v7aRelease :app:assembleLeanbackArm64_v8aRelease :app:assembleLeanbackArmeabi_v7aRelease" ;;
             *) echo "::error::未知 variants: $VARIANTS"; exit 1 ;;
           esac
           echo "构建任务: $TASKS"
@@ -789,7 +789,8 @@ jobs:
             echo
             echo '- 上游：${{ env.UPSTREAM_REPO }}@${{ env.UPSTREAM_BRANCH }}'
             echo "- 同步提交：$(git rev-parse --short=7 HEAD)"
-            echo '- 偏移：mobile flavor 固定横屏；sw600dp-land 宽屏资源覆盖'
+            echo '- 产物：leanback TV flavor，原生横屏 + AutoSize 等比缩放（字与布局同比例，不挤）'
+            echo '- 偏移：检查更新指向本 fork、仅稳定版；固定 release 签名'
             echo '- 签名：固定 release keystore（同一签名，覆盖安装不失败）'
           } > "$NOTES_FILE"
           if gh release view "$RELEASE_TAG" --repo "$TARGET_REPO" >/dev/null 2>&1; then
